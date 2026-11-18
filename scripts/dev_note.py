@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Jira에 남기지 않는 개발자용 상세를 별도 개발자 노트 보드에 남긴다.
+"""개발자용 상세 첨부(<키번호>_<순번>_개발자용_상세.txt)가 Jira에 올라가지 않을 때만 쓰는 대체 경로.
+
+개발자용 상세는 Jira 댓글 첨부 파일 하나에 둔다(기본 경로). 사내 WAF가 SQL 같은 글이 든 첨부 업로드를
+403으로 막는 등 첨부를 올릴 수 없을 때, 첨부에서 뺀 부분만 dev.md로 넘기고 첨부에는
+`생략(WAF 차단): <무엇> — 개발자 노트 참조` 한 줄을 남긴다. 대체 보드는 아래 DEV_NOTE_* 설정으로 고른다.
 
 Jira 티켓 1건 = 노트 항목 1건(라벨 jira-<KEY>), Jira 댓글 1건 = 그 항목의 노트 댓글 1건.
 노트 댓글에는 Jira에 게시한 기획자용 본문과 개발자용 상세를 둘 다 남긴다.
@@ -15,6 +19,8 @@ dev.md: 데이터 변화·쿼리·명령·흐름·커밋·빌드·확인 범위(
   DEV_NOTE_BASE       보드 서버 주소(CLI에 --base로 넘긴다)
   DEV_NOTE_SPACE      항목을 만들 프로젝트/스페이스 키
   DEV_NOTE_WORKSPACE  (선택) whoami의 organization.id와 다르면 멈춘다
+  DEV_NOTE_EXPIRED    (선택) CLI 오류 줄에 이 문구가 있으면 로그인 만료로 본다('||'로 여러 개,
+                      기본 `401||No current CLI session`)
 
 CLI 계약 — Jira 비슷한 이슈 트래커 CLI(예: Kira CLI). 모두 JSON을 stdout으로 낸다:
   <cli> --base <BASE> whoami
@@ -25,7 +31,8 @@ CLI 계약 — Jira 비슷한 이슈 트래커 CLI(예: Kira CLI). 모두 JSON�
   <cli> --base <BASE> comment list <ITEM> | comment add <ITEM> --body - | comment edit <ITEM> <ID> --body -
 다른 보드(사내 위키 등)를 쓰려면 이 계약을 지키는 얇은 래퍼를 DEV_NOTE_CLI로 둔다.
 
-마지막 줄: `devnote=ok item=<ITEM> comment=<id> created|updated` 또는 `devnote=BLOCKED <사유>`(exit 3).
+마지막 줄: `devnote=ok item=<ITEM> comment=<id> created|updated`, 로그인 만료면 `devnote=skipped <사유>`
+(exit 0, 기록만 건너뛰고 호출한 작업은 막지 않는다), 그 밖의 막힘은 `devnote=BLOCKED <사유>`(exit 3).
 """
 import argparse
 import json
@@ -43,6 +50,15 @@ class Blocked(Exception):
     pass
 
 
+class SessionExpired(Blocked):
+    """노트 보드 로그인 만료. 기록만 건너뛰고 호출한 작업은 막지 않는다."""
+
+
+def expired(err):
+    markers = os.environ.get("DEV_NOTE_EXPIRED") or "401||No current CLI session"
+    return any(m.strip() and m.strip() in err for m in markers.split("||"))
+
+
 def cli_cmd():
     path = os.path.expanduser(os.environ["DEV_NOTE_CLI"])
     return ([sys.executable, path] if path.endswith(".py") else [path]) + ["--base", os.environ["DEV_NOTE_BASE"]]
@@ -52,8 +68,8 @@ def note(*args, stdin=None):
     p = subprocess.run(cli_cmd() + list(args), input=stdin, capture_output=True, text=True, timeout=120)
     if p.returncode != 0:
         err = ((p.stderr or p.stdout).strip().splitlines() or ["unknown"])[-1]
-        if "401" in err:
-            raise Blocked("노트 보드 세션 만료(401): DEV_NOTE_CLI로 다시 로그인한다")
+        if expired(err):
+            raise SessionExpired("노트 보드 세션 만료: DEV_NOTE_CLI로 다시 로그인한다")
         raise RuntimeError("devnote %s 실패: %s" % (" ".join(args[:2]), err))
     out = p.stdout.strip()
     return json.loads(out) if out[:1] in "[{" else out
@@ -153,6 +169,8 @@ if __name__ == "__main__":
     p.add_argument("dev_md")
     try:
         main(p.parse_args())
+    except SessionExpired as e:
+        print("devnote=skipped %s" % e)
     except Blocked as e:
         print("devnote=BLOCKED %s" % e)
         sys.exit(3)

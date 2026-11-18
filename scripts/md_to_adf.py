@@ -141,8 +141,10 @@ def main():
     state = {}
     md = open(a.md, encoding="utf-8").read()
 
-    # 업로드 전에 기획자용 검사: 개발자용 내용은 Jira가 아니라 dev_note.py로 개발자 노트에 남긴다.
-    found = planner_lint.lint(convert(md, lambda alt, src: {"type": "mediaSingle"}), a.max_chars, a.allow, a.pattern)
+    # 업로드 전에 기획자용 검사: 개발자용 내용은 본문이 아니라 개발자용_상세.txt 첨부에 둔다.
+    draft = convert(md, lambda alt, src: {"type": "mediaSingle"})
+    found = planner_lint.lint(draft, a.max_chars, a.allow, a.pattern)
+    planner_lint.report_warnings(planner_lint.warnings(draft))
     if found:
         planner_lint.report(found)
         sys.exit(1)

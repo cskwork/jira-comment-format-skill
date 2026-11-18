@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Jira 글은 기획·QA가 읽는다. 개발자용 내용이 섞이면 찾아낸다.
 
-개발자용 상세(데이터·쿼리·흐름도·커밋·빌드·운영 실행 순서)는 Jira에 남기지 않고
-dev_note.py로 개발자 노트 보드에 남긴다. md_to_adf.py(게시 전)와 check_adf.py(되읽기)가 쓴다.
+개발자용 상세(데이터·쿼리·흐름·커밋·빌드·운영 실행 순서)는 본문에 쓰지 않고
+같은 댓글의 첨부 파일 하나(<키번호>_<순번>_개발자용_상세.txt)에 넣는다. md_to_adf.py(게시 전)와 check_adf.py(되읽기)가 쓴다.
+warnings()는 종료 코드에 영향 없는 경고다(사람이 판단: 과제 '재배포'처럼 업무 용어일 수 있다).
 
   python3 planner_lint.py comment.adf.json [--max-chars 800] [--allow 용어] [--pattern 정규식]
 
@@ -19,6 +20,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from skill_config import load_config  # noqa: E402
 
 MAX_CHARS = 800  # 댓글 본문 글자 수 상한(멘션·이미지 제외). 이슈 설명은 0(끄기)
+# 한 문장 글자 수(공백 포함, 링크 주소 제외) 경고 기준. 실측: 게시 댓글 22건 423문장의
+# 90%가 70자 이하, 95%가 83자 이하. 70자는 검사를 통과한 댓글 10건 중 5건을 걸어 80자로 둔다(상위 5.9%, 2건).
+# 80자로도 22건 중 11건이 걸려 실패 규칙이 아니라 경고다.
+MAX_SENTENCE = 80
+LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)|https?://\S+")
 
 RULES = [
     ("커밋 해시", r"(?<![\w-])(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![\w-])"),
@@ -33,6 +39,10 @@ RULES = [
     ("댓글 번호 참조(링크+한 줄 요약으로)", r"댓글\s*\d{5}"),
     ("'해당 없음' 절(절째 뺀다)", r"해당\s*없음"),
 ]
+
+# 운영 조치 문장에는 누가 했는지 같은 문장에 쓴다(주어 없이 "서버를 재시작했습니다"라고 쓰면 누가 했는지 묻게 된다)
+OPS_ACTION = re.compile(r"재시작|재구동|재배포")
+ACTOR = re.compile(r"팀|님|담당|데브옵스|DevOps|인프라|운영자|제가|저희|께서")
 
 
 def extra_rules(patterns=()):
@@ -65,7 +75,7 @@ def lint(doc, max_chars=MAX_CHARS, allow=(), patterns=()):
         if hits:
             found.append((name, ", ".join(hits[:5])))
     if "codeBlock" in nodes:
-        found.append(("코드 블록", "쿼리·명령은 개발자 노트로"))
+        found.append(("코드 블록", "쿼리·명령은 개발자용 상세 첨부로"))
     if "code" in marks:
         found.append(("코드 서식", "`...` 대신 화면 이름·메뉴 경로로"))
     chars = len(re.sub(r"\s+", "", body))
@@ -74,9 +84,50 @@ def lint(doc, max_chars=MAX_CHARS, allow=(), patterns=()):
     return found
 
 
+def inline(node, out):
+    """text 노드는 그대로, 줄바꿈(hardBreak)은 \\n으로 이어 붙인다."""
+    if isinstance(node, dict):
+        if node.get("type") == "text":
+            out.append(node.get("text", ""))
+        elif node.get("type") == "hardBreak":
+            out.append("\n")
+        for c in node.get("content", []) or []:
+            inline(c, out)
+    return out
+
+
+def blocks(node, out):
+    """문단·제목 단위로 글자를 이어 붙인다(굵게 등으로 나뉜 text 노드를 한 문장으로, 줄바꿈은 문장 경계로)."""
+    if isinstance(node, dict):
+        if node.get("type") in ("paragraph", "heading"):
+            out.append("".join(inline(node, [])))
+        else:
+            for c in node.get("content", []) or []:
+                blocks(c, out)
+    return out
+
+
+def warnings(doc, max_sentence=MAX_SENTENCE):
+    """경고 목록 [(규칙, 문장)]. 종료 코드에 넣지 않는다."""
+    found = []
+    for block in blocks(doc, []):
+        for sent in re.split(r"(?<=[.!?])\s+|\n", block):
+            if OPS_ACTION.search(sent) and not ACTOR.search(sent):
+                found.append(("운영 조치 행위자 없음(누가 했는지 같은 문장에, 모르면 게시 전에 묻기)", sent.strip()[:80]))
+            length = len(LINK.sub(lambda m: m.group(1) or "", sent).strip())
+            if max_sentence and length > max_sentence:
+                found.append((f"긴 문장 {length}자 > {max_sentence}자(두 문장으로 나누기)", sent.strip()[:80]))
+    return found
+
+
 def report(found, out=sys.stderr):
     for name, ex in found:
         print(f"기획자용 검사 실패 — {name}: {ex}", file=out)
+
+
+def report_warnings(found, out=sys.stderr):
+    for name, ex in found:
+        print(f"기획자용 검사 경고 — {name}: {ex}", file=out)
 
 
 def add_args(p):
@@ -92,8 +143,10 @@ def main():
     p.add_argument("--max-chars", type=int, default=MAX_CHARS)
     add_args(p)
     a = p.parse_args()
-    found = lint(json.load(open(a.adf, encoding="utf-8")), a.max_chars, a.allow, a.pattern)
+    doc = json.load(open(a.adf, encoding="utf-8"))
+    found = lint(doc, a.max_chars, a.allow, a.pattern)
     report(found)
+    report_warnings(warnings(doc))
     sys.exit(1 if found else 0)
 
 

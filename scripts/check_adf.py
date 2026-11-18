@@ -7,7 +7,7 @@
 
 media 수가 --min-media보다 적거나, 마크다운·JSON 문자열이 본문에 그대로 들어가 있거나,
 기획자용 검사(planner_lint.py: 커밋·빌드·코드 이름·코드 블록·댓글 번호 참조·길이)에 걸리면 종료 코드 1.
-개발자용 상세는 Jira가 아니라 dev_note.py로 개발자 노트에 남긴다. --min-code는 이전 호환용이다.
+개발자용 상세는 본문이 아니라 첨부 파일(.sql·개발자용_상세.txt, --min-file로 셈)에 둔다. --min-code는 이전 호환용이다.
 """
 import argparse
 import collections
@@ -61,6 +61,7 @@ def main():
         max_chars = 0 if a.description else planner_lint.MAX_CHARS
     planner = planner_lint.lint(body, max_chars, a.allow, a.pattern)
     planner_lint.report(planner)
+    planner_lint.report_warnings(planner_lint.warnings(body))
     leak += [name for name, _ in planner]
     print(json.dumps({**meta, "nodes": dict(cnt), "media": media, "files": files, "leak": leak}, ensure_ascii=False, indent=1))
     if len(media) < a.min_media or len(files) < a.min_file or cnt["codeBlock"] < a.min_code or cnt["mention"] < a.min_mention or leak:
