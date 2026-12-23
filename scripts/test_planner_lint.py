@@ -61,5 +61,56 @@ class LongSentence(unittest.TestCase):
         self.assertEqual(lint(doc([self.LONG])), [])
 
 
+class CauseAnswer(unittest.TestCase):
+    LEAD = "최초 본문에 적어 주신 학생 미노출 이유를 확인했습니다."
+    CAUSE = "핵심 원인: 늦게 들어온 학생은 한 분의 평가에만 들어갑니다."
+    WHY = "왜 한 분의 평가에서만 빠졌나"
+    DETAIL = "학생은 평가가 시작된 뒤에 처음 접속했습니다."
+
+    def node(self, kind, text):
+        return {"type": kind, "content": [{"type": "text", "text": text}]}
+
+    def names(self, *nodes):
+        d = {"type": "doc", "content": [n if isinstance(n, dict) else self.node("paragraph", n) for n in nodes]}
+        return [w[0] for w in warnings(d) if "핵심 원인" in w[0]]
+
+    def why(self):
+        return self.node("heading", self.WHY)
+
+    def test_background_then_cause_passes(self):
+        self.assertEqual(self.names(self.LEAD, self.CAUSE, self.why()), [])
+
+    def test_background_and_cause_in_one_paragraph_passes(self):
+        one = {"type": "paragraph", "content": [
+            {"type": "text", "text": self.LEAD}, {"type": "hardBreak"}, {"type": "text", "text": self.CAUSE}]}
+        self.assertEqual(self.names(one, self.why()), [])
+
+    def test_heading_and_mention_line_do_not_push_cause_down(self):
+        self.assertEqual(self.names(self.node("heading", "확인 결과"), " 팀장님,", self.LEAD, self.CAUSE), [])
+
+    def test_cause_without_background_warns(self):
+        self.assertEqual(self.names(self.CAUSE, self.LEAD, self.why()), ["'핵심 원인' 앞에 배경 없음"])
+
+    def test_buried_cause_warns(self):
+        self.assertEqual(self.names(self.LEAD, self.DETAIL, self.CAUSE), ["'핵심 원인'이 상단에 없음"])
+
+    def test_why_heading_without_cause_warns_but_does_not_fail(self):
+        self.assertEqual(self.names(self.LEAD, self.why()), ["원인 답변에 '핵심 원인' 없음"])
+        self.assertEqual(lint({"type": "doc", "content": [self.node("paragraph", self.LEAD), self.why()]}), [])
+
+    def test_planner_question_in_table_is_not_a_cause_answer(self):
+        cell = {"type": "tableCell", "content": [self.node("paragraph", "왜 학생이 안 보이나요?")]}
+        table = {"type": "table", "content": [{"type": "tableRow", "content": [cell]}]}
+        self.assertEqual(self.names("문의하신 내용에 답을 드립니다.", table), [])
+
+    def test_other_comments_are_not_checked(self):
+        self.assertEqual(self.names("개발계에 반영했습니다. 화면에서 확인해 주세요."), [])
+        self.assertEqual(warnings({"type": "doc", "content": []}), [])
+
+    def test_missing_or_plain_body_does_not_crash(self):
+        for body in (None, "", "평문 본문", {}, {"type": "doc", "content": None}):
+            self.assertEqual(warnings(body), [])
+
+
 if __name__ == "__main__":
     unittest.main()

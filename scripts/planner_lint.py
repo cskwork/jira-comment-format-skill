@@ -52,6 +52,34 @@ def extra_rules(patterns=()):
     pats = [p for p in re.split(r"\n|\|\|", env) if p.strip()] + list(patterns)
     return [("프로젝트 고유 이름", p.strip()) for p in pats]
 
+# 원인 답변은 배경(최초 본문·문의) → 핵심 원인 → 번호 설명 순서로 쓴다
+CAUSE = re.compile(r"핵심\s*원인")
+WHY_HEADING = re.compile(r"왜\s")
+BACKGROUND = re.compile(r"본문|문의|요청|질문|말씀|적어\s*주신|올려\s*주신|남겨\s*주신")
+
+
+def cause_warnings(doc):
+    """원인 답변의 맨 위 구성을 본다. 원인 답변이 아니면 빈 목록.
+
+    '왜 …'는 제목만 본다(표·목록에는 기획자의 질문을 그대로 옮긴다). 위치는 제목과 멘션뿐인 짧은 문단을 빼고 센다.
+    """
+    if not isinstance(doc, dict):  # 빈 설명(null)이나 평문 본문
+        return []
+    top = [(n.get("type"), "\n".join(blocks(n, []))) for n in doc.get("content", []) or [] if isinstance(n, dict)]
+    at = next((i for i, (_, text) in enumerate(top) if CAUSE.search(text)), None)
+    if at is None:
+        if any(kind == "heading" and WHY_HEADING.match(text.strip()) for kind, text in top):
+            return [("원인 답변에 '핵심 원인' 없음", "맨 위에 '핵심 원인: …' 한두 문장을 굵게 써 주세요")]
+        return []
+    found = []
+    ahead = [text for kind, text in top[:at] if kind != "heading" and not (kind == "paragraph" and len(text.strip()) <= 10)]
+    if len(ahead) > 1:
+        found.append(("'핵심 원인'이 상단에 없음", "배경 한 줄 바로 다음으로 올려 주세요"))
+    before = "\n".join(text for _, text in top[:at]) + "\n" + CAUSE.split(top[at][1], maxsplit=1)[0]
+    if not BACKGROUND.search(before):
+        found.append(("'핵심 원인' 앞에 배경 없음", "최초 본문·문의의 증상을 이어 주는 한 줄을 먼저 써 주세요"))
+    return found
+
 
 def collect(node, texts, marks, nodes):
     if isinstance(node, dict):
@@ -110,7 +138,9 @@ def blocks(node, out):
 def warnings(doc, max_sentence=MAX_SENTENCE):
     """경고 목록 [(규칙, 문장)]. 종료 코드에 넣지 않는다."""
     found = []
-    for block in blocks(doc, []):
+    all_blocks = blocks(doc, [])
+    found.extend(cause_warnings(doc))
+    for block in all_blocks:
         for sent in re.split(r"(?<=[.!?])\s+|\n", block):
             if OPS_ACTION.search(sent) and not ACTOR.search(sent):
                 found.append(("운영 조치 행위자 없음(누가 했는지 같은 문장에, 모르면 게시 전에 묻기)", sent.strip()[:80]))
